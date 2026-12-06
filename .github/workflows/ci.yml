@@ -31,6 +31,17 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: pnpm install --frozen-lockfile
+      # tauri build refuses Tauri npm packages and Rust crates on different minor versions, and
+      # Dependabot bumps the two sides in separate PRs; catch that here, not at release time.
+      - name: Tauri npm packages match the Rust crates
+        shell: bash
+        run: |
+          for name in $(node -p "Object.keys(require('./ui/package.json').dependencies).filter(n => n.startsWith('@tauri-apps/')).join(' ')"); do
+            p=${name#@tauri-apps/}; crate=$([ "$p" = api ] && echo tauri || echo "tauri-$p")
+            npm=$(node -p "require('./ui/node_modules/$name/package.json').version")
+            rs=$(grep -A1 "^name = \"$crate\"$" Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+            [ "${npm%.*}" = "${rs%.*}" ] || { echo "::error::$name $npm needs the $crate crate on the same minor version; Cargo.lock has $rs"; exit 1; }
+          done
       - run: pnpm --dir ui check
       # The app embeds ui/dist at compile time, so clippy and the tests need it built.
       - run: pnpm --dir ui build
