@@ -12,7 +12,7 @@ use tauri::ipc::Channel;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent, Wry};
-use viumic_engine::{self as engine, Config, Engine, Model, UNLIMITED_DB};
+use viumic_engine::{self as engine, Config, Engine, FULL_STRENGTH, Model};
 
 /// How often meters go to the window (and device errors are checked).
 const TICK: Duration = Duration::from_millis(33);
@@ -39,8 +39,11 @@ struct Settings {
     /// then always this one: if it's unplugged, ViuMic waits for it instead of switching.
     input: Option<String>,
     enabled: bool,
-    /// Maximum noise attenuation in dB; at or above [`UNLIMITED_DB`] it removes all it can.
-    strength_db: f32,
+    /// Percent: 50 removes all the model finds, above that even more (see the engine).
+    strength: f32,
+    /// v0.1 saved strength in dB, 100 meaning its "Maximum". Read once, see [`Settings::migrated`].
+    #[serde(skip_serializing)]
+    strength_db: Option<f32>,
     quality: Quality,
     /// Mains hum to remove (50 or 60 Hz), `None` = off.
     hum_hz: Option<f32>,
@@ -51,7 +54,8 @@ impl Default for Settings {
         Self {
             input: None,
             enabled: true,
-            strength_db: UNLIMITED_DB,
+            strength: FULL_STRENGTH,
+            strength_db: None,
             quality: Quality::Best,
             hum_hz: Some(50.0),
         }
@@ -59,6 +63,15 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// v0.1's "Maximum" (100 dB) is today's 50%, not 100%, so updating never changes anyone's
+    /// sound. Below 50, the old dB cap and the new percent mean the same thing.
+    fn migrated(mut self) -> Self {
+        if let Some(db) = self.strength_db.take() {
+            self.strength = db.min(FULL_STRENGTH);
+        }
+        self
+    }
+
     /// Device, model and filters need a new engine; the rest applies live.
     fn needs_restart(&self, old: &Settings) -> bool {
         self.input != old.input || self.quality != old.quality || self.hum_hz != old.hum_hz
@@ -224,7 +237,7 @@ impl App {
                 Quality::Best => Model::DpdfNet,
                 Quality::Light => Model::RNNoise,
             },
-            strength_db: s.strength_db,
+            strength: s.strength,
             enabled: s.enabled,
             hum_hz: s.hum_hz,
         };
@@ -245,7 +258,7 @@ impl App {
             self.start();
         } else if let Some(e) = &self.engine {
             e.set_enabled(self.settings.enabled);
-            e.set_strength(self.settings.strength_db);
+            e.set_strength(self.settings.strength);
         }
         self.save();
     }
@@ -455,8 +468,9 @@ pub fn run() {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             let settings: Settings = std::fs::read(&settings_path)
                 .ok()
-                .and_then(|b| serde_json::from_slice(&b).ok())
-                .unwrap_or_default();
+                .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
+                .unwrap_or_default()
+                .migrated();
 
             let toggle = CheckMenuItem::with_id(
                 app,
@@ -519,4 +533,34 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running ViuMic");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v01_strength_carries_over() {
+        let strength = |json: &str| {
+            serde_json::from_str::<Settings>(json)
+                .unwrap()
+                .migrated()
+                .strength
+        };
+        assert_eq!(strength(r#"{"strengthDb": 100.0}"#), FULL_STRENGTH); // old "Maximum"
+        assert_eq!(strength(r#"{"strengthDb": 18.0}"#), 18.0); // an 18 dB cap stays 18 dB
+        assert_eq!(strength(r#"{}"#), FULL_STRENGTH);
+        assert_eq!(strength(r#"{"strength": 85.0}"#), 85.0);
+        // Saved again, only the new field is written.
+        let saved = serde_json::to_string(
+            &serde_json::from_str::<Settings>(r#"{"strengthDb": 100.0}"#)
+                .unwrap()
+                .migrated(),
+        )
+        .unwrap();
+        assert!(
+            saved.contains(r#""strength":50.0"#) && !saved.contains("strengthDb"),
+            "{saved}"
+        );
+    }
 }

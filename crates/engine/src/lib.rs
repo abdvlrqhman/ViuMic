@@ -12,11 +12,13 @@ mod dynamics;
 #[cfg(windows)]
 mod exclusive;
 
-pub use denoise::{Denoiser, HOP, Model, SAMPLE_RATE, UNLIMITED_DB};
+pub use denoise::{Denoiser, FULL_STRENGTH, HOP, MAX_STRENGTH, Model, SAMPLE_RATE};
 
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{Fft, FixedSync, Resampler};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -50,8 +52,9 @@ pub struct Config {
     /// Output device name (exact or substring). `None` = VB-CABLE.
     pub output: Option<String>,
     pub model: Model,
-    /// Maximum noise attenuation in dB; [`UNLIMITED_DB`] = no limit.
-    pub strength_db: f32,
+    /// Percent: up to 50 caps the reduction at that many dB, 50 is everything the model removes,
+    /// above 50 removes more (see `denoise`).
+    pub strength: f32,
     /// Noise removal on/off.
     pub enabled: bool,
     /// Mains hum to remove: 50 Hz (most of the world) or 60 Hz (the Americas), `None` = off.
@@ -64,7 +67,7 @@ impl Default for Config {
             input: None,
             output: None,
             model: Model::default(),
-            strength_db: UNLIMITED_DB,
+            strength: FULL_STRENGTH,
             enabled: true,
             hum_hz: Some(50.0),
         }
@@ -140,7 +143,7 @@ pub struct Stats {
 struct Shared {
     running: AtomicBool,
     enabled: AtomicBool,
-    strength_db: AtomicF32,
+    strength: AtomicF32,
     in_peak: AtomicF32,
     out_peak: AtomicF32,
     capture_us: AtomicU32,
@@ -245,13 +248,8 @@ impl Engine {
                 in_cfg.sample_format()
             );
         }
-        // ponytail: 48 kHz mics only; add rubato on the input side when a non-48k mic shows up.
-        if in_cfg.sample_rate() != SAMPLE_RATE {
-            bail!(
-                "\"{input_name}\" runs at {} Hz; only 48000 Hz is supported yet",
-                in_cfg.sample_rate()
-            );
-        }
+        let in_rate = in_cfg.sample_rate();
+        let resampler = MicResampler::new(in_rate)?;
         let in_ch = in_cfg.channels() as usize;
         let out_ch = output.default_output_config()?.channels();
         // WASAPI converts the rate on output streams, so 48 kHz always works here.
@@ -265,10 +263,10 @@ impl Engine {
         let shared = Arc::new(Shared::default());
         shared.running.store(true, Relaxed);
         shared.enabled.store(cfg.enabled, Relaxed);
-        shared.strength_db.set(cfg.strength_db);
+        shared.strength.set(cfg.strength);
         shared.prime.store(PRIME_START as u32, Relaxed);
 
-        let (mut mic_tx, mic_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
+        let (mut mic_tx, mic_rx) = RingBuffer::<f32>::new(in_rate as usize);
         let (out_tx, out_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
 
         let sh = shared.clone();
@@ -303,13 +301,14 @@ impl Engine {
 
         // The model loads on the DSP thread (it isn't Send); wait for it before playing.
         let (ready_tx, ready_rx) = mpsc::channel();
-        let (sh, model, strength, hum) = (shared.clone(), cfg.model, cfg.strength_db, cfg.hum_hz);
+        let (sh, model, strength, hum) = (shared.clone(), cfg.model, cfg.strength, cfg.hum_hz);
+        let resample_delay = resampler.as_ref().map_or(0, |r| r.fft.output_delay());
         let dsp = thread::Builder::new()
             .name("viumic-dsp".into())
             .spawn(move || match Denoiser::new(model, strength, hum) {
                 Ok(mut den) => {
-                    let _ = ready_tx.send(Ok(den.delay()));
-                    dsp_loop(&sh, &mut den, mic_rx, out_tx);
+                    let _ = ready_tx.send(Ok(den.delay() + resample_delay));
+                    dsp_loop(&sh, &mut den, mic_rx, out_tx, resampler, in_rate);
                 }
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
@@ -337,8 +336,9 @@ impl Engine {
         self.shared.enabled.store(on, Relaxed);
     }
 
-    pub fn set_strength(&self, db: f32) {
-        self.shared.strength_db.set(db);
+    /// Percent; see [`Config::strength`].
+    pub fn set_strength(&self, strength: f32) {
+        self.shared.strength.set(strength);
     }
 
     /// Mirrors the user's mute (mute key, taskbar): ViuMic sends silence while muted.
@@ -382,24 +382,41 @@ impl Drop for Engine {
     }
 }
 
-fn dsp_loop(sh: &Shared, den: &mut Denoiser, mut mic: Consumer<f32>, mut out: Producer<f32>) {
+fn dsp_loop(
+    sh: &Shared,
+    den: &mut Denoiser,
+    mut mic: Consumer<f32>,
+    mut out: Producer<f32>,
+    mut resampler: Option<MicResampler>,
+    in_rate: u32,
+) {
     boost_thread_priority();
     let (mut input, mut output) = ([0.0; HOP], [0.0; HOP]);
     let mut limiter = dynamics::Limiter::default();
     while sh.running.load(Relaxed) {
-        let Ok(chunk) = mic.read_chunk(HOP) else {
+        let need = resampler.as_ref().map_or(HOP, MicResampler::needs);
+        let Ok(chunk) = mic.read_chunk(need) else {
             thread::sleep(Duration::from_millis(1));
             continue;
         };
         let (a, b) = chunk.as_slices();
-        input[..a.len()].copy_from_slice(a);
-        input[a.len()..].copy_from_slice(b);
+        match &mut resampler {
+            None => {
+                input[..a.len()].copy_from_slice(a);
+                input[a.len()..].copy_from_slice(b);
+            }
+            Some(r) => {
+                if let Err(e) = r.run(a, b, &mut input) {
+                    sh.fail(format!("resampling the mic: {e}"));
+                }
+            }
+        }
         chunk.commit_all();
 
         let started = std::time::Instant::now();
         // ponytail: bypass skips the model's delay, so toggling causes one tiny jump.
         if sh.enabled.load(Relaxed) {
-            den.set_strength(sh.strength_db.get());
+            den.set_strength(sh.strength.get());
             if let Err(e) = den.process(&input, &mut output) {
                 sh.fail(format!("model: {e}"));
                 output = input;
@@ -418,7 +435,8 @@ fn dsp_loop(sh: &Shared, den: &mut Denoiser, mut mic: Consumer<f32>, mut out: Pr
         sh.out_peak.max(peak(&output));
 
         let queued = out.buffer().capacity() - out.slots();
-        sh.buffered.store((mic.slots() + queued) as u32, Relaxed);
+        let mic_queued = mic.slots() * SAMPLE_RATE as usize / in_rate as usize;
+        sh.buffered.store((mic_queued + queued) as u32, Relaxed);
         // ponytail: drop a hop on clock drift; switch to adaptive resampling if clicks are audible.
         if queued > sh.prime.load(Relaxed) as usize + DRIFT_MARGIN {
             sh.dropped.fetch_add(HOP as u32, Relaxed);
@@ -505,6 +523,50 @@ fn stream_error(sh: &Arc<Shared>) -> impl FnMut(cpal::Error) + Send + 'static {
     }
 }
 
+/// Brings a mic that isn't 48 kHz (44.1 kHz USB mics, 16 kHz headsets) to 48 kHz, a hop at a
+/// time. cpal opens capture streams at the device's own rate only.
+struct MicResampler {
+    fft: Fft<f32>,
+    /// One chunk of mic samples, contiguous; allocated once.
+    raw: Vec<f32>,
+}
+
+impl MicResampler {
+    /// `None` for 48 kHz mics: they skip resampling entirely.
+    fn new(rate: u32) -> Result<Option<Self>> {
+        if rate == SAMPLE_RATE {
+            return Ok(None);
+        }
+        let fft = Fft::new(
+            rate as usize,
+            SAMPLE_RATE as usize,
+            HOP,
+            1,
+            FixedSync::Output,
+        )
+        .with_context(|| format!("can't convert a {rate} Hz mic to {SAMPLE_RATE} Hz"))?;
+        let raw = Vec::with_capacity(fft.input_frames_max());
+        Ok(Some(Self { fft, raw }))
+    }
+
+    /// Mic samples the next hop needs.
+    fn needs(&self) -> usize {
+        self.fft.input_frames_next()
+    }
+
+    /// `a` then `b` (a ring buffer's two halves, `needs()` samples in all) → one 48 kHz hop.
+    fn run(&mut self, a: &[f32], b: &[f32], out: &mut [f32; HOP]) -> Result<()> {
+        self.raw.clear();
+        self.raw.extend_from_slice(a);
+        self.raw.extend_from_slice(b);
+        let input = InterleavedSlice::new(&self.raw, 1, self.raw.len())?;
+        let mut output = InterleavedSlice::new_mut(out, 1, HOP)?;
+        let (_, written) = self.fft.process_into_buffer(&input, &mut output, None)?;
+        anyhow::ensure!(written == HOP, "got {written} samples instead of {HOP}");
+        Ok(())
+    }
+}
+
 /// Records `secs` of raw, unprocessed mic audio (interleaved) for diagnosing a mic.
 /// Returns the samples, channel count and sample rate.
 pub fn record(input: Option<&str>, secs: f32) -> Result<(Vec<f32>, u16, u32)> {
@@ -579,5 +641,52 @@ impl AtomicF32 {
     }
     fn take(&self) -> f32 {
         f32::from_bits(self.0.swap(0, Relaxed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mics_at_any_common_rate_become_48k_hops() {
+        assert!(MicResampler::new(SAMPLE_RATE).unwrap().is_none());
+        for rate in [
+            8000, 11025, 16000, 22050, 32000, 44100, 88200, 96000, 192000,
+        ] {
+            let mut r = MicResampler::new(rate).unwrap().unwrap();
+            let sine =
+                |i: usize| 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / rate as f32).sin();
+            let (mut fed, mut out) = (0, Vec::new());
+            let mut hop = [0.0; HOP];
+            for _ in 0..200 {
+                let n = r.needs();
+                let chunk: Vec<f32> = (fed..fed + n).map(sine).collect();
+                // Split like a ring buffer that wrapped.
+                let (a, b) = chunk.split_at(n / 3);
+                r.run(a, b, &mut hop).unwrap();
+                fed += n;
+                out.extend_from_slice(&hop);
+            }
+            // 2 s out at 48 kHz took 2 s of mic audio.
+            let ideal = out.len() as f64 * rate as f64 / SAMPLE_RATE as f64;
+            assert!(
+                (fed as f64 - ideal).abs() <= r.fft.input_frames_max() as f64,
+                "{rate}: fed {fed}"
+            );
+            // Past the resampler's delay: still a 1 kHz sine at the same level.
+            let tail = &out[out.len() / 2..];
+            let crossings = tail
+                .windows(2)
+                .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+                .count();
+            let hz = crossings as f32 / 2.0 / (tail.len() as f32 / SAMPLE_RATE as f32);
+            let rms = (tail.iter().map(|s| s * s).sum::<f32>() / tail.len() as f32).sqrt();
+            assert!((hz - 1000.0).abs() < 5.0, "{rate}: {hz} Hz");
+            assert!(
+                (rms / (0.5 / 2f32.sqrt()) - 1.0).abs() < 0.03,
+                "{rate}: rms {rms}"
+            );
+        }
     }
 }

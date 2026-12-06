@@ -17,6 +17,11 @@ updates:
     directories: [/, /ui]
     schedule:
       interval: weekly
+    ignore:
+      # Majors (TypeScript 7 needs svelte-check's tsgo mode, tailwind-variants 4, ...) break the
+      # UI toolchain; take them by hand.
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major']
     groups:
       npm:
         patterns: ['*']
