@@ -133,7 +133,7 @@ The original target was ≤ 80 ms total. DPDFNet overshoots it by ~15 ms, a trad
    - ✅ Earlier: user heard words cut off. Cause: DFN zeroes every 10 ms hop whose local SNR is under −10 dB (a hard gate). Fix: gate at −12 dB plus a 200 ms hangover after speech. On test speech, chopped voiced hops went 6 → 0 and noise in pauses went −57 → −53 dBFS.
 2. ✅ (v0.2.0) Mics that aren't 48 kHz are resampled with `rubato` (FFT, fixed 480-sample output) on the DSP thread; 48 kHz mics skip it. Unit-tested at 8-192 kHz; not yet run live on a real non-48 kHz mic (the user's is 48 kHz).
 3. ✅ Device-loss recovery: the app restarts the engine 2 s after an "audio device" error.
-4. **DPDFNet gates:** ✅ knocks measured on `raw.wav` (11-14 s): 50% leaves them at −24 dBFS peak; v0.2.0's 100% takes them to −40 dBFS. The release-build 10-min soak is still open.
+4. **DPDFNet gates:** ✅ knocks measured on `raw.wav` (11-14 s): 50% leaves them at −24 dBFS peak; v0.2.0's 100% takes them to −40 dBFS. ✅ Release-build 10-min soak into VB-CABLE (v0.2.0, 60% strength, exclusive output): 0 dropped, 2 underruns, 0 xruns, load 20-24%, latency 80-90 ms.
 5. ✅ Output limiter (−1 dBFS, see `dynamics.rs`).
 
 ### Phase 2: Tauri app ✅ built 2026-11-02 (user testing now)
@@ -179,6 +179,7 @@ Root pnpm workspace (`pnpm dev` / `pnpm build`). `src-tauri` is a workspace crat
 
 1. **Strength up to 100%.** The user wanted more than v0.1's "Maximum", so strength became a percent: 50% is exactly the old Maximum (bit-identical output on two recordings), 50-100% removes more than the model. DPDFNet: each band gets the model's own gain (output over the input frame 4 hops back, the measured lookahead) up to 4 more times, so bands it kept stay. Measured at 100%: knocks −16 dB, pauses −5 dB, voice −0.8 dB median (−2.5 dB on the quietest 10% of speech). A 2× weaker top end was tried first; the user asked for 2× stronger. RNNoise: the expander ratio goes from 2 to 4. Saved v0.1 settings migrate (Maximum → 50%).
 2. **Any mic sample rate** (Phase 1 item 2).
+3. ✅ Released 2026-12-07. The user's installed v0.1.0 offered v0.2.0 on start, the user clicked Install, and it came back as 0.2.0 with the saved strength intact: the first update from one published release to the next.
 
 ---
 
