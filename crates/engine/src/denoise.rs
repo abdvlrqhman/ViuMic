@@ -1,6 +1,10 @@
 //! Neural denoisers. Both run on 48 kHz mono audio in 480-sample (10 ms) hops.
 //!
 //! Chain: model → strength mix-back → 80 Hz high-pass + hum notches → (RNNoise only) expander.
+//!
+//! Strength is a percent. Up to [`FULL_STRENGTH`] it caps the reduction at that many dB (the
+//! rest of the mic is mixed back in); at 50 the model's output is used as is (v0.1's
+//! "Maximum"); above 50 ViuMic removes more than the model does, up to 100.
 
 use crate::dpdfnet::{self, DpdfNet};
 use crate::dynamics::Expander;
@@ -10,8 +14,11 @@ use std::collections::VecDeque;
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const HOP: usize = 480;
-/// Strength at or above this means "remove as much noise as possible".
-pub const UNLIMITED_DB: f32 = 100.0;
+/// Everything the model removes, nothing more.
+pub const FULL_STRENGTH: f32 = 50.0;
+pub const MAX_STRENGTH: f32 = 100.0;
+/// At 100%, how many extra times each band gets the model's own gain (DPDFNet). Tuned by ear.
+const MAX_EXTRA: f32 = 4.0;
 
 // Tuned by ear on a real laptop mic.
 /// Rumble below this is cut; voices start around 85 Hz.
@@ -34,7 +41,7 @@ pub enum Model {
 
 pub struct Denoiser {
     kind: Kind,
-    strength_db: f32,
+    strength: f32,
     /// Input delayed to line up with the model output, for the strength mix-back.
     dry: VecDeque<f32>,
     filters: Filters,
@@ -48,14 +55,14 @@ enum Kind {
 
 impl Denoiser {
     /// Loads the model. `hum_hz`: mains frequency to notch out (50 or 60), or `None`.
-    pub fn new(model: Model, strength_db: f32, hum_hz: Option<f32>) -> Result<Self> {
+    pub fn new(model: Model, strength: f32, hum_hz: Option<f32>) -> Result<Self> {
         let kind = match model {
             Model::DpdfNet => Kind::Dpdf(Box::new(DpdfNet::new()?)),
             Model::RNNoise => Kind::Rnn(DenoiseState::new()),
         };
         let mut d = Self {
             kind,
-            strength_db,
+            strength,
             dry: VecDeque::new(),
             filters: Filters::new(hum_hz),
             expander: Expander::default(),
@@ -64,9 +71,9 @@ impl Denoiser {
         Ok(d)
     }
 
-    /// Maximum noise attenuation in dB. At or above [`UNLIMITED_DB`] there is no limit.
-    pub fn set_strength(&mut self, db: f32) {
-        self.strength_db = db;
+    /// Strength in percent; see the module docs.
+    pub fn set_strength(&mut self, strength: f32) {
+        self.strength = strength;
     }
 
     /// Samples by which the output lags the input.
@@ -80,8 +87,11 @@ impl Denoiser {
     /// Denoises one hop. Runs on the DSP thread (not the audio callbacks); ONNX Runtime
     /// allocates small output tensors per call.
     pub fn process(&mut self, input: &[f32; HOP], output: &mut [f32; HOP]) -> Result<()> {
+        // 0 up to 50%, 1 at 100%.
+        let extra =
+            ((self.strength - FULL_STRENGTH) / (MAX_STRENGTH - FULL_STRENGTH)).clamp(0.0, 1.0);
         match &mut self.kind {
-            Kind::Dpdf(model) => model.process(input, output)?,
+            Kind::Dpdf(model) => model.process(input, output, extra * MAX_EXTRA)?,
             Kind::Rnn(state) => {
                 // nnnoiseless works on i16-scaled floats.
                 state.process_frame(output, &input.map(|s| s * 32768.0));
@@ -90,16 +100,16 @@ impl Denoiser {
         }
 
         self.dry.extend(input);
-        let dry = dry_gain(self.strength_db);
+        let dry = dry_gain(self.strength);
         for (o, d) in output.iter_mut().zip(self.dry.drain(..HOP)) {
             *o = *o * (1.0 - dry) + d * dry;
         }
 
         self.filters.run(output);
-        // RNNoise leaves noise in pauses that DPDFNet doesn't; push it down, at max only (a
-        // strength limit asks for some noise floor).
-        if matches!(self.kind, Kind::Rnn(_)) && self.strength_db >= UNLIMITED_DB {
-            self.expander.apply(output);
+        // RNNoise leaves noise in pauses that DPDFNet doesn't; push it down from 50% up (below,
+        // the strength asks for some noise floor), harder as strength grows.
+        if matches!(self.kind, Kind::Rnn(_)) && self.strength >= FULL_STRENGTH {
+            self.expander.apply(output, extra);
         }
         Ok(())
     }
@@ -167,12 +177,12 @@ impl Biquad {
     }
 }
 
-/// Linear gain of the untouched signal that keeps attenuation at most `db`.
-fn dry_gain(db: f32) -> f32 {
-    if db >= UNLIMITED_DB {
+/// Linear gain of the untouched signal: below 50%, strength caps the attenuation at that many dB.
+fn dry_gain(strength: f32) -> f32 {
+    if strength >= FULL_STRENGTH {
         0.0
     } else {
-        10f32.powf(-db.abs() / 20.0)
+        10f32.powf(-strength.abs() / 20.0)
     }
 }
 
@@ -207,8 +217,13 @@ mod tests {
             -10.0 * (energy(&out[warmup..]) / energy(&noise[warmup..])).log10()
         };
         for model in [Model::DpdfNet, Model::RNNoise] {
-            let full = removed_db(model, UNLIMITED_DB);
+            let full = removed_db(model, FULL_STRENGTH);
             assert!(full > 15.0, "{model:?} only removed {full:.1} dB");
+            let max = removed_db(model, MAX_STRENGTH);
+            assert!(
+                max > full + 3.0,
+                "{model:?}: 100% removed {max:.1} dB, 50% {full:.1} dB"
+            );
             // The strength limit must hold (and proves the output isn't just silence).
             let limited = removed_db(model, 6.0);
             assert!(

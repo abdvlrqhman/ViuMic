@@ -2,8 +2,8 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-/** Strength at or above this removes all the noise it can. */
-export const ALL_NOISE_DB = 100
+/** Strength (percent) that removes everything the AI finds; above it, ViuMic removes more. */
+export const FULL_STRENGTH = 50
 
 export type Quality = 'best' | 'light'
 
@@ -11,7 +11,8 @@ export interface Settings {
   /** The chosen microphone; ViuMic always uses it and waits for it when unplugged. */
   input: string | null
   enabled: boolean
-  strengthDb: number
+  /** Percent, 5..100. */
+  strength: number
   quality: Quality
   /** Mains hum to remove (50 or 60 Hz); null = off. */
   humHz: number | null

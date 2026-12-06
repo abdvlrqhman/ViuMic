@@ -11,12 +11,16 @@ use ort::session::{Session, builder::GraphOptimizationLevel};
 use ort::value::TensorRef;
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
+use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock};
 
 const WIN: usize = 2 * HOP;
 const BINS: usize = WIN / 2 + 1;
 /// Output lags input by 5 hops: 4 of model lookahead + 1 of framing (measured on real speech).
 pub(crate) const DELAY: usize = 5 * HOP;
+/// Model lookahead in frames: `spec_e` is the cleaned input frame from this many hops back
+/// (per-band input/output correlation peaks here on a real recording).
+const LOOKAHEAD: usize = 4;
 
 /// `dpdfnet2_48khz_hr.onnx`; see models/README.md for source and checksum.
 static MODEL: &[u8] = include_bytes!("../../../models/dpdfnet2_48khz_hr.onnx");
@@ -46,6 +50,8 @@ pub(crate) struct DpdfNet {
     time: Vec<f32>,
     spec: Vec<Complex<f32>>,
     spec_ri: Vec<f32>,
+    /// Input magnitudes of the last `LOOKAHEAD + 1` frames, oldest first (for extra strength).
+    past: VecDeque<Vec<f32>>,
 }
 
 impl DpdfNet {
@@ -77,10 +83,18 @@ impl DpdfNet {
             time: vec![0.0; WIN],
             spec: vec![Complex::default(); BINS],
             spec_ri: vec![0.0; 2 * BINS],
+            past: (0..=LOOKAHEAD).map(|_| vec![0.0; BINS]).collect(),
         })
     }
 
-    pub(crate) fn process(&mut self, input: &[f32; HOP], output: &mut [f32; HOP]) -> Result<()> {
+    /// `extra` > 0 turns down further what the model turned down: each band's gain (output over
+    /// matching input) is applied `extra` more times, so bands it kept, like the voice, stay.
+    pub(crate) fn process(
+        &mut self,
+        input: &[f32; HOP],
+        output: &mut [f32; HOP],
+        extra: f32,
+    ) -> Result<()> {
         self.frame.copy_within(HOP.., 0);
         self.frame[HOP..].copy_from_slice(input);
         if !self.primed {
@@ -109,8 +123,23 @@ impl DpdfNet {
             "state_in" => TensorRef::from_array_view(([self.state.len()], &self.state[..]))?,
         ])?;
         let (_, enhanced) = outputs["spec_e"].try_extract_tensor::<f32>()?;
-        for (c, [re, im]) in self.spec.iter_mut().zip(enhanced.as_chunks::<2>().0) {
+        let mut newest = self.past.pop_front().expect("LOOKAHEAD + 1 frames");
+        newest
+            .iter_mut()
+            .zip(&self.spec)
+            .for_each(|(m, c)| *m = c.norm());
+        self.past.push_back(newest);
+        let matching = &self.past[0];
+        for ((c, [re, im]), x) in self
+            .spec
+            .iter_mut()
+            .zip(enhanced.as_chunks::<2>().0)
+            .zip(matching)
+        {
             *c = Complex::new(*re, *im);
+            if extra > 0.0 {
+                *c *= (c.norm() / x.max(1e-9)).min(1.0).powf(extra);
+            }
         }
         let (_, state) = outputs["state_out"].try_extract_tensor::<f32>()?;
         self.state.copy_from_slice(state);

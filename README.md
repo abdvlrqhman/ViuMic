@@ -38,11 +38,12 @@ doesn't need an RTX card. Under the hood is [DPDFNet](https://github.com/ceva-ip
 ## What it does
 
 - **Removes noise, keeps your voice.** DPDFNet separates speech from everything else in real
-  time, with about 50 ms of processing delay. The strength slider lets a little room sound
-  through, or takes all of it.
+  time, with about 50 ms of processing delay. On the strength slider, 50% removes everything
+  the AI finds; above that, ViuMic also cuts what the AI lets through, like desk knocks (about
+  16 dB quieter at 100%). Below 50% a little room sound stays.
 - **One clean mic for every app.** The installer adds a virtual microphone called
   ViuMic Microphone. Pick it once in each app; ViuMic remembers your real mic and waits for it
-  when it's unplugged.
+  when it's unplugged. Any mic works, including 44.1 kHz USB mics and 16 kHz headsets.
 - **Private in screen shares.** Screen-share audio (Discord's "Entire screen", OBS desktop
   audio) records what every app *plays*. ViuMic plays your voice into its virtual mic in
   exclusive mode, which that capture can't see, so muting in Discord mutes you everywhere. It
@@ -87,6 +88,7 @@ Closing the window keeps ViuMic running in the tray. Quit is in the tray menu. W
 ```
 viumic-cli devices                          list mics and outputs
 viumic-cli run --output "Headphones"        hear yourself instead of sending to the ViuMic microphone
+viumic-cli run --strength 80                stronger than the AI alone (50 = default, 100 = max)
 viumic-cli run --model rnnoise              much lighter model, for weak CPUs
 viumic-cli run --hum 60                     mains hum is 60 Hz where you live (the Americas)
 viumic-cli denoise in.wav out.wav           offline, 48 kHz WAV

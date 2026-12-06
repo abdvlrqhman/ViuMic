@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, bail};
 use std::io::Write;
 use std::{env, thread, time::Duration};
-use viumic_engine::{self as engine, Config, Denoiser, Engine, Model, SAMPLE_RATE, UNLIMITED_DB};
+use viumic_engine::{self as engine, Config, Denoiser, Engine, FULL_STRENGTH, Model, SAMPLE_RATE};
 
 const USAGE: &str = "\
 ViuMic: AI noise removal for your microphone
@@ -16,7 +16,8 @@ usage:
 
 options:
   --model dpdfnet|rnnoise   dpdfnet = best quality (default), rnnoise = very light on CPU
-  --strength DB         max noise attenuation in dB (default: unlimited)
+  --strength PCT        0-100 (default 50): below 50, at most that many dB of noise removed;
+                        50 = all the model removes; above 50 = even more
   --hum 50|60|off       remove mains hum: 50 Hz (default; most of the world), 60 Hz (the Americas)
   --bypass              turn noise removal off
   --output NAME         default: VB-CABLE's \"CABLE Input\"; use your headphones to hear yourself
@@ -42,7 +43,7 @@ fn main() -> Result<()> {
             Some("rnnoise") => Model::RNNoise,
             Some(m) => bail!("unknown model \"{m}\" (use dpdfnet or rnnoise)"),
         },
-        strength_db: num("--strength", UNLIMITED_DB)?,
+        strength: num("--strength", FULL_STRENGTH)?,
         enabled: !args.iter().any(|a| a == "--bypass"),
         hum_hz: match opt("--hum").as_deref() {
             Some("off") => None,
@@ -173,7 +174,7 @@ fn denoise(input: &str, output: &str, cfg: &Config) -> Result<()> {
         .collect();
 
     if cfg.enabled {
-        let mut den = Denoiser::new(cfg.model, cfg.strength_db, cfg.hum_hz)?;
+        let mut den = Denoiser::new(cfg.model, cfg.strength, cfg.hum_hz)?;
         audio = engine::process_buffer(&audio, den.delay(), |i, o| den.process(i, o))?;
     }
 

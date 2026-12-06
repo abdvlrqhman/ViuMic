@@ -22,7 +22,7 @@
   import Strip from '$lib/Strip.svelte'
   import TitleBar from '$lib/TitleBar.svelte'
   import {
-    ALL_NOISE_DB,
+    FULL_STRENGTH,
     fixSpeaker,
     getState,
     makeDefaultMic,
@@ -35,9 +35,8 @@
     type View,
   } from '$lib/api'
 
-  /** Strength slider: 6..48 dB of reduction in steps of 3, then a last stop meaning "maximum". */
-  const STRENGTH_MIN = 6
-  const STRENGTH_MAX = 51
+  /** Strength slider, in percent. */
+  const STRENGTH_STEP = 5
   const VB_CABLE_URL = 'https://vb-audio.com/Cable/'
   const SPACIE_URL = 'https://spacie.net/'
   // ViuMic runs for days in the tray, so it looks for a new release now and then. It never
@@ -75,11 +74,11 @@
   let checking = $state(false)
   let installing = $state(false)
   // Follows the saved setting, but moves freely while dragging.
-  let strength = $state(STRENGTH_MAX)
+  let strength = $state(FULL_STRENGTH)
 
   $effect(() => {
     if (view)
-      strength = view.settings.strengthDb >= ALL_NOISE_DB ? STRENGTH_MAX : view.settings.strengthDb
+      strength = view.settings.strength
   })
 
   onMount(() => {
@@ -331,21 +330,25 @@
       <Card.Root>
         <Card.Header>
           <Card.Title>Strength</Card.Title>
-          <Card.Description>How much background noise to remove.</Card.Description>
+          <Card.Description>
+            {strength > FULL_STRENGTH
+              ? 'Extra: also cuts noise the AI lets through. Can thin your voice a little.'
+              : `How much background noise to remove. ${FULL_STRENGTH}% removes all the AI finds.`}
+          </Card.Description>
           <Card.Action class="text-sm tabular-nums text-muted-foreground">
-            {strength >= STRENGTH_MAX ? 'Maximum' : `−${strength} dB`}
+            {strength}%
           </Card.Action>
         </Card.Header>
         <Card.Content>
           <Slider
             type="single"
-            min={STRENGTH_MIN}
-            max={STRENGTH_MAX}
-            step={3}
+            min={STRENGTH_STEP}
+            max={100}
+            step={STRENGTH_STEP}
             disabled={!on}
             aria-label="Strength"
             bind:value={strength}
-            onValueCommit={(v) => update({ strengthDb: v >= STRENGTH_MAX ? ALL_NOISE_DB : v })}
+            onValueCommit={(v) => update({ strength: v })}
           />
         </Card.Content>
       </Card.Root>

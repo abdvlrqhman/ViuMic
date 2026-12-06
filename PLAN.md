@@ -131,10 +131,10 @@ The original target was ≤ 80 ms total. DPDFNet overshoots it by ~15 ms, a trad
      Windows, and the app build overwrote the CLI.
    - Measuring lessons: coarse spectra near a voice's pitch lie; `cargo test`/`clippy` don't rebuild `viumic.exe`, so run `cargo build` before using the CLI for measurements.
    - ✅ Earlier: user heard words cut off. Cause: DFN zeroes every 10 ms hop whose local SNR is under −10 dB (a hard gate). Fix: gate at −12 dB plus a 200 ms hangover after speech. On test speech, chopped voiced hops went 6 → 0 and noise in pauses went −57 → −53 dBFS.
-2. Resample mics that aren't 48 kHz with `rubato` (the engine errors on them today). WASAPI already converts the output side.
-3. Device-loss recovery: restart the engine when a device disappears or comes back.
-4. **DPDFNet gates:** a release-build 10-min soak into VB-CABLE (watch `load`, `dropped`, `underruns`), and an ear test on desk knocks (DPDFNet hasn't been judged on knocks yet).
-5. Output limiter: the user's mic clips at the input and output peaks reach 0 dBFS. Add a simple peak limiter before the cable.
+2. ✅ (v0.2.0) Mics that aren't 48 kHz are resampled with `rubato` (FFT, fixed 480-sample output) on the DSP thread; 48 kHz mics skip it. Unit-tested at 8-192 kHz; not yet run live on a real non-48 kHz mic (the user's is 48 kHz).
+3. ✅ Device-loss recovery: the app restarts the engine 2 s after an "audio device" error.
+4. **DPDFNet gates:** ✅ knocks measured on `raw.wav` (11-14 s): 50% leaves them at −24 dBFS peak; v0.2.0's 100% takes them to −40 dBFS. The release-build 10-min soak is still open.
+5. ✅ Output limiter (−1 dBFS, see `dynamics.rs`).
 
 ### Phase 2: Tauri app ✅ built 2026-11-02 (user testing now)
 
@@ -173,7 +173,12 @@ Root pnpm workspace (`pnpm dev` / `pnpm build`). `src-tauri` is a workspace crat
 5. ✅ Auto-updates (`tauri-plugin-updater`, release builds only): checks on start and every 6 h, shows "Update ready", installs only on click (passive NSIS, one UAC prompt since the install is per-machine). Public repo abdvlrqhman/ViuMic, identifier `net.spacie.viumic`, publisher Spacie.
 6. ✅ VB-CABLE bundling: the user chose to publish on the strength of VB-Audio's licensing page (free app, visible credit and donation link). Written confirmation from VB-Audio is still worth having.
 7. Test the installer on a clean Windows VM: VB-CABLE silent install, the driver-trust prompt, the rename on first start, autostart, uninstall.
-8. Prove an update end to end: install v0.1.0 from GitHub, publish v0.1.1, click Install. Verified so far: the v0.1.0 signature checks out against the app's public key (tampered file rejected), and `latest.json` and the installer download without a login. `main` is protected (ruleset "Protect main").
+8. ✅ Update end to end: a build labelled 0.0.9 found the published 0.1.0, the user clicked Install, and the installed `ViuMic.exe` is now the CI build (publisher Spacie, CI timestamp). `main` is protected (ruleset "Protect main").
+
+### v0.2.0 (2026-12-07)
+
+1. **Strength up to 100%.** The user wanted more than v0.1's "Maximum", so strength became a percent: 50% is exactly the old Maximum (bit-identical output on two recordings), 50-100% removes more than the model. DPDFNet: each band gets the model's own gain (output over the input frame 4 hops back, the measured lookahead) up to 4 more times, so bands it kept stay. Measured at 100%: knocks −16 dB, pauses −5 dB, voice −0.8 dB median (−2.5 dB on the quietest 10% of speech). A 2× weaker top end was tried first; the user asked for 2× stronger. RNNoise: the expander ratio goes from 2 to 4. Saved v0.1 settings migrate (Maximum → 50%).
+2. **Any mic sample rate** (Phase 1 item 2).
 
 ---
 
