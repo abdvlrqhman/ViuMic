@@ -114,7 +114,11 @@
   })
 
   async function update(patch: Partial<Settings>) {
-    if (view) view = await setSettings({ ...view.settings, ...patch })
+    if (!view) return
+    const settings = { ...view.settings, ...patch }
+    // Right away, so a second change made while the engine restarts doesn't undo this one.
+    view.settings = settings
+    view = await setSettings(settings)
   }
 
   /** Background checks stay quiet when offline; a click on "Check now" says what happened. */
@@ -162,7 +166,6 @@
   const mic = $derived(view?.settings.input ?? null)
   const micConnected = $derived(!!mic && !!view?.mics.includes(mic))
   const micOptions = $derived(view ? (mic && !micConnected ? [mic, ...view.mics] : view.mics) : [])
-  const appMic = $derived(view?.appMic ?? 'ViuMic Microphone')
   const muted = $derived(view?.muted ?? false)
   const status = $derived(
     view?.error ? 'Needs attention' : muted ? 'Muted' : on ? 'Cleaning' : 'Off',
@@ -353,28 +356,7 @@
         </Card.Content>
       </Card.Root>
 
-      <Card.Root>
-        <Card.Header>
-          <Card.Title>Use it in your apps</Card.Title>
-          <Card.Description>
-            In Discord, Zoom, OBS or any app, choose <span class="font-medium text-foreground">{appMic}</span> as
-            your microphone, and turn off the app's own noise suppression.
-            {#if view?.privateOutput}
-              Your voice is hidden from screen sharing, so muting in Discord mutes you everywhere.
-            {/if}
-          </Card.Description>
-        </Card.Header>
-        <Card.Footer class="text-xs text-muted-foreground">
-          <p>
-            The ViuMic microphone is VB-CABLE by VB-Audio, a donationware driver.
-            <Button variant="link" class="h-auto p-0 text-xs" onclick={() => openUrl(VB_CABLE_URL)}>
-              Support VB-Audio
-            </Button>
-          </p>
-        </Card.Footer>
-      </Card.Root>
-
-      <Card.Root>
+      <Card.Root class="sm:col-span-2">
         <Card.Header>
           <Card.Title>Preferences</Card.Title>
         </Card.Header>
@@ -454,7 +436,7 @@
         </Card.Content>
       </Card.Root>
 
-      <footer class="flex items-center justify-center gap-2 pb-2 text-xs text-muted-foreground sm:col-span-2">
+      <footer class="flex flex-wrap items-center justify-center gap-2 pb-2 text-xs text-muted-foreground sm:col-span-2">
         <span class="tabular-nums">ViuMic {version}</span>
         <span aria-hidden="true">·</span>
         <button
@@ -463,6 +445,14 @@
         >
           <img src="/spacie-mark.svg" alt="" class="size-3.5" />
           A Spacie project
+        </button>
+        <span aria-hidden="true">·</span>
+        <!-- VB-Audio lets free apps bundle VB-CABLE as long as they credit and link it. -->
+        <button
+          class="rounded-sm hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          onclick={() => openUrl(VB_CABLE_URL)}
+        >
+          Mic driver: VB-CABLE by VB-Audio (donationware)
         </button>
       </footer>
     </div>

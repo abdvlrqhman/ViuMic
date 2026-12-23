@@ -28,8 +28,6 @@ export interface View {
   feedIsSpeaker: boolean
   /** "ViuMic Microphone" is Windows' default mic, so mute keys and "Default" apps use it. */
   micIsDefault: boolean
-  /** What apps call ViuMic's clean mic, e.g. "ViuMic Microphone". */
-  appMic: string | null
   /** Muted in Windows (mute key, taskbar): ViuMic sends silence everywhere. */
   muted: boolean
   /** ViuMic's output is hidden from screen sharing. */

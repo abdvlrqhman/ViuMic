@@ -6,6 +6,7 @@ mod devices;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
@@ -24,6 +25,9 @@ const RETRY: Duration = Duration::from_secs(2);
 const CABLE: &str = "VB-Audio";
 /// Passed by the "Start with Windows" entry: start in the tray, window hidden.
 const HIDDEN_ARG: &str = "--hidden";
+/// Whether the window is on screen. Hidden, it gets no meters: drawing them unseen cost ~15% of
+/// a core. A static, because asking the window means waiting for the main thread.
+static ON_SCREEN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -91,8 +95,6 @@ struct View {
     feed_is_speaker: bool,
     /// "ViuMic Microphone" is Windows' default mic, so mute keys and "Default" apps use it.
     mic_is_default: bool,
-    /// What apps call the clean mic ("ViuMic Microphone" once renamed).
-    app_mic: Option<String>,
     /// The user muted their mic or ViuMic's in Windows (mute key, taskbar); ViuMic sends silence.
     muted: bool,
     /// ViuMic's playback into the cable is hidden from screen sharing (exclusive mode).
@@ -194,11 +196,6 @@ impl App {
             muted: self.muted,
             private_output: self.engine.as_ref().is_some_and(|e| e.private_output),
             private_note: self.engine.as_ref().and_then(|e| e.private_note.clone()),
-            app_mic: d
-                .inputs
-                .iter()
-                .find(|n| n.contains(CABLE))
-                .map(|n| n.split(" (").next().unwrap_or(n).to_string()),
             mics: d
                 .inputs
                 .into_iter()
@@ -270,7 +267,11 @@ impl App {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(json) = serde_json::to_vec_pretty(&self.settings) {
-            let _ = std::fs::write(&self.settings_path, json);
+            // Written aside, then swapped in: a crash mid-save can't leave half a file.
+            let new = self.settings_path.with_extension("json.new");
+            if std::fs::write(&new, json).is_ok() {
+                let _ = std::fs::rename(&new, &self.settings_path);
+            }
         }
     }
 }
@@ -395,7 +396,7 @@ fn supervise(handle: AppHandle) {
                 latency_ms: s.latency_ms,
                 cpu_percent: cpu.percent(),
             };
-            if channel.send(meters).is_err() {
+            if ON_SCREEN.load(Relaxed) && channel.send(meters).is_err() {
                 a.meters = None; // window reloaded or closed; it subscribes again
             }
         }
@@ -412,6 +413,7 @@ fn show(app: &AppHandle) {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        ON_SCREEN.store(true, Relaxed);
     }
 }
 
@@ -458,11 +460,19 @@ pub fn run() {
             make_default_mic,
             fix_speaker
         ])
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 let _ = window.hide();
+                ON_SCREEN.store(false, Relaxed);
             }
+            // Minimizing and restoring arrive as resizes.
+            WindowEvent::Resized(_) => {
+                let shown = window.is_visible().unwrap_or(true);
+                let minimized = window.is_minimized().unwrap_or(false);
+                ON_SCREEN.store(shown && !minimized, Relaxed);
+            }
+            _ => {}
         })
         .setup(|app| {
             let settings_path = app.path().app_config_dir()?.join("settings.json");

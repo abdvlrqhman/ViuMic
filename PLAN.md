@@ -69,7 +69,7 @@ ui/                   Svelte frontend                                       (Pha
 
 1. cpal callbacks only move samples into or out of `rtrb`. No `Mutex`, no allocation, no logging.
 2. Inference runs on its own thread, in fixed 10 ms (480-sample) hops.
-3. **Two clocks drift** (the mic and the cable are separate devices). The output callback waits until the buffer holds about 20 ms before it plays, and waits again after an underrun. The DSP thread drops a hop when the buffer grows past the high watermark.
+3. **Two clocks drift** (the mic and the cable are separate devices). The output callback waits until the buffer holds about 20 ms before it plays, and waits again after an underrun. The DSP thread steers the buffer to its target by inserting or dropping single crossfaded samples (`drift.rs`, rubato's `Slip`; no added delay). It drops a hop only when the buffer grows past the high watermark, after a stall.
 4. When a device is lost, the engine reports an error. The app shows it and restarts the engine.
 
 ### Latency (measured: Realtek mic → VB-CABLE)
@@ -181,6 +181,28 @@ Root pnpm workspace (`pnpm dev` / `pnpm build`). `src-tauri` is a workspace crat
 2. **Any mic sample rate** (Phase 1 item 2).
 3. ✅ Released 2026-12-07. The user's installed v0.1.0 offered v0.2.0 on start, the user clicked Install, and it came back as 0.2.0 with the saved strength intact: the first update from one published release to the next.
 
+### v0.2.1: random voice cuts (2026-12-23)
+
+The user's voice sometimes cut out at random. Two causes found, both measured on the user's laptop (the user still has to confirm by ear):
+
+1. **Clock drift.** The Realtek mic runs at 47997.24 Hz and VB-CABLE at 47999.81 Hz (54 ppm apart), so the output buffer drained until it ran dry, then played 25-50 ms of silence while refilling. That explains the "2 underruns" in every 10-min soak, which had been put down to uneven callbacks. Fix: `drift.rs`. Test: 15 simulated minutes at 0, ±54 and ±300 ppm give 0 underruns; without the fix, 54 ppm underruns.
+2. **Mic thread at normal priority.** cpal doesn't raise it (its `realtime` feature is off). With every core busy, the mic stalled 46 ms and lost audio twice in 25 s; at "Pro Audio" priority, never. Fix: the first callback raises its own thread.
+
+Live check: 10 min from the real mic into VB-CABLE (exclusive, 70% strength), then 20 s with every core busy: 0 dropped, 0 underruns, 0 xruns, 78-101 ms delay (median 89), load 21%. Every earlier soak had 2 underruns.
+
+Strength is probably not the cause: at 70% (the user's setting) `raw2.wav` has no cut of 30 ms or more, though 0.7% of its speech hops get over 6 dB quieter than at 50%.
+
+Also: no meters while the window is hidden (its processes went from ~15% to ~3% of a core), and settings are saved atomically. Preventive, never seen happen: a busy cable buffer no longer restarts the engine, and a stuck one does.
+
+**Models checked (2026-12-23), DPDFNet-2 stays.** Our file is still Ceva's latest.
+
+| Model | Why not |
+|---|---|
+| DPDFNet-8 | 3× the compute; the user rated both "perfect". |
+| GigaEdge Enhance 48 kHz (Nov 2026) | Its own paper scores DPDFNet-2 higher. |
+| FastEnhancer-L 48 kHz | 13× the compute; weights trained partly on non-commercial data. |
+| Inworld Voice Isolator realtime | 58M parameters, 233 MB, PyTorch only, 63 ms delay. Strong on its own benchmark (which leaves out DPDFNet). Look again if a small ONNX version appears. |
+
 ---
 
 ## 4. Later (not v1)
@@ -194,7 +216,7 @@ Root pnpm workspace (`pnpm dev` / `pnpm build`). `src-tauri` is a workspace crat
 1. **DFN upstream is stale.** Last release v0.5.6 on 2023-08-31, last commit 2024-10-17. Mitigation: git pin, then vendor or fork, then the RNNoise fallback.
 2. **Cable UX.** Users must install VB-CABLE and select "CABLE Output" in each app. Mitigation: in-app guidance.
 3. **SmartScreen warning** on the unsigned installer. Mitigation: README steps; reputation builds over downloads.
-4. **Clock drift clicks.** Mitigation: rule 3, then adaptive resampling.
+4. **Clock drift.** Mitigation: rule 3 (see "v0.2.1: random voice cuts").
 
 ## Sources
 
