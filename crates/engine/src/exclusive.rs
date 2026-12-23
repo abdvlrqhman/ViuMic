@@ -16,7 +16,7 @@ use std::thread::{self, JoinHandle};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, S_OK, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_E_DEVICE_IN_USE,
+    AUDCLNT_E_BUFFER_ERROR, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_E_DEVICE_IN_USE,
     AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED, AUDCLNT_SHAREMODE_EXCLUSIVE,
     AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE_ACTIVE, IAudioClient, IAudioRenderClient,
     IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
@@ -32,6 +32,8 @@ const FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 const PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
 /// How long the render loop waits for the device before re-checking whether to stop.
 const WAIT_MS: u32 = 200;
+/// This many turns in a row without a buffer (2 s of timeouts): the device is stuck, restart.
+const MAX_MISSES: u32 = 10;
 
 #[derive(Clone, Copy)]
 enum Sample {
@@ -171,12 +173,27 @@ impl Output {
                 sh.fail(format!("audio device: {e}"));
                 return;
             }
+            let mut misses = 0;
             while sh.running.load(Relaxed) && !stop.load(Relaxed) {
+                if misses >= MAX_MISSES {
+                    sh.fail("audio device: ViuMic Feed stopped responding");
+                    break;
+                }
                 if WaitForSingleObject(self.event, WAIT_MS) != WAIT_OBJECT_0 {
+                    misses += 1;
                     continue;
                 }
                 let data = match self.render.GetBuffer(self.frames) {
-                    Ok(p) => p,
+                    Ok(p) => {
+                        misses = 0;
+                        p
+                    }
+                    // Exclusive mode only: no buffer free this time. Windows' docs say to wait
+                    // for the next one; restarting here would cut the voice for a second.
+                    Err(e) if e.code() == AUDCLNT_E_BUFFER_ERROR => {
+                        misses += 1;
+                        continue;
+                    }
                     Err(e) => {
                         sh.fail(format!("audio device: {e}"));
                         break;
@@ -188,7 +205,9 @@ impl Output {
                         let k = frame * ch + c;
                         match sample {
                             Sample::F32 => *data.cast::<f32>().add(k) = s,
-                            Sample::I16 => *data.cast::<i16>().add(k) = (s * 32767.0) as i16,
+                            Sample::I16 => {
+                                *data.cast::<i16>().add(k) = (s * 32767.0).round() as i16
+                            }
                             Sample::I32 => {
                                 *data.cast::<i32>().add(k) = (s as f64 * 2_147_483_647.0) as i32
                             }

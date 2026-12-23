@@ -8,6 +8,7 @@
 
 mod denoise;
 mod dpdfnet;
+mod drift;
 mod dynamics;
 #[cfg(windows)]
 mod exclusive;
@@ -19,10 +20,10 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rtrb::{Consumer, Producer, RingBuffer};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// VB-CABLE's playback endpoint. Audio written here comes out of the "CABLE Output" mic.
 /// VB-CABLE's device description; stays the same when the endpoints are renamed.
@@ -41,8 +42,8 @@ const MS: usize = SAMPLE_RATE as usize / 1000;
 const PRIME_START: usize = 20 * MS;
 const PRIME_STEP: usize = 5 * MS;
 const PRIME_MAX: usize = 50 * MS;
-/// More than `prime` + this queued: drop a hop. Bounds latency when the mic and output
-/// clocks drift apart.
+/// More than `prime` + this queued: drop a hop. Bounds latency after a stall; everyday clock
+/// drift is handled without dropping anything (see `drift`).
 const DRIFT_MARGIN: usize = 40 * MS;
 
 #[derive(Clone, Debug)]
@@ -154,6 +155,8 @@ struct Shared {
     underruns: AtomicU32,
     /// Current jitter-buffer target, in samples (see `PRIME_START`).
     prime: AtomicU32,
+    /// When the output last took audio, see `now_us`.
+    pulled_us: AtomicU64,
     xruns: AtomicU32,
     load: AtomicF32,
     /// The user muted their mic or ViuMic's (mute key, taskbar): send silence.
@@ -203,6 +206,7 @@ impl Player {
     /// Calls `write(frame, sample)` for `frames` frames: silence while (re)priming, and an
     /// underrun grows the jitter buffer a step (see `PRIME_START`).
     fn fill(&mut self, sh: &Shared, frames: usize, mut write: impl FnMut(usize, f32)) {
+        sh.pulled_us.store(now_us(), Relaxed);
         if self.priming && self.rx.slots() < sh.prime.load(Relaxed) as usize {
             (0..frames).for_each(|i| write(i, 0.0));
             return;
@@ -270,9 +274,15 @@ impl Engine {
         let (out_tx, out_rx) = RingBuffer::<f32>::new(SAMPLE_RATE as usize);
 
         let sh = shared.clone();
+        let mut boosted = false;
         let input_stream = input.build_input_stream(
             in_cfg.config(),
             move |data: &[f32], info: &cpal::InputCallbackInfo| {
+                // cpal leaves its thread at normal priority: a busy CPU then loses mic audio.
+                if !boosted {
+                    boost_thread_priority();
+                    boosted = true;
+                }
                 let t = info.timestamp();
                 sh.capture_us.store(
                     t.callback.saturating_duration_since(t.capture).as_micros() as u32,
@@ -393,6 +403,10 @@ fn dsp_loop(
     boost_thread_priority();
     let (mut input, mut output) = ([0.0; HOP], [0.0; HOP]);
     let mut limiter = dynamics::Limiter::default();
+    let mut drift = match drift::DriftCorrector::new() {
+        Ok(d) => d,
+        Err(e) => return sh.fail(format!("drift correction: {e}")),
+    };
     while sh.running.load(Relaxed) {
         let need = resampler.as_ref().map_or(HOP, MicResampler::needs);
         let Ok(chunk) = mic.read_chunk(need) else {
@@ -413,7 +427,7 @@ fn dsp_loop(
         }
         chunk.commit_all();
 
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         // ponytail: bypass skips the model's delay, so toggling causes one tiny jump.
         if sh.enabled.load(Relaxed) {
             den.set_strength(sh.strength.get());
@@ -437,15 +451,41 @@ fn dsp_loop(
         let queued = out.buffer().capacity() - out.slots();
         let mic_queued = mic.slots() * SAMPLE_RATE as usize / in_rate as usize;
         sh.buffered.store((mic_queued + queued) as u32, Relaxed);
-        // ponytail: drop a hop on clock drift; switch to adaptive resampling if clicks are audible.
         if queued > sh.prime.load(Relaxed) as usize + DRIFT_MARGIN {
             sh.dropped.fetch_add(HOP as u32, Relaxed);
             continue;
         }
-        if let Ok(chunk) = out.write_chunk_uninit(HOP) {
-            chunk.fill_from_iter(output);
+        let since_pull = now_us().saturating_sub(sh.pulled_us.load(Relaxed)) as f32 / 1e6;
+        let missing = target_headroom(sh) - headroom(queued, since_pull);
+        let steady = match drift.run(&output, missing) {
+            Ok(s) => s,
+            Err(e) => {
+                sh.fail(format!("drift correction: {e}"));
+                &output
+            }
+        };
+        if let Ok(chunk) = out.write_chunk_uninit(steady.len()) {
+            chunk.fill_from_iter(steady.iter().copied());
         }
     }
+}
+
+/// Samples to spare in the output buffer: what's queued minus what the output has used since it
+/// last took a block. Unlike the raw count this doesn't jump a block when the clocks cross.
+/// Below zero, the voice cuts out.
+fn headroom(queued: usize, since_pull_s: f32) -> f32 {
+    queued as f32 - since_pull_s.min(0.1) * SAMPLE_RATE as f32
+}
+
+/// `headroom` just before a hop is added, once a buffer of `prime` is playing.
+fn target_headroom(sh: &Shared) -> f32 {
+    sh.prime.load(Relaxed) as f32 - HOP as f32
+}
+
+/// Microseconds on a clock shared by the audio threads.
+fn now_us() -> u64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_micros() as u64
 }
 
 /// Into the cable: exclusive mode, so screen shares can't record the user's voice from
@@ -477,10 +517,15 @@ fn open_output(
     let _ = name;
     let mut player = player;
     let shm = sh.clone();
+    let mut boosted = false;
     let stream = device
         .build_output_stream(
             cfg,
             move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                if !boosted {
+                    boost_thread_priority();
+                    boosted = true;
+                }
                 let t = info.timestamp();
                 shm.playback_us.store(
                     t.playback.saturating_duration_since(t.callback).as_micros() as u32,
