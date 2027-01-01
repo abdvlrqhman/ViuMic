@@ -37,5 +37,5 @@ Plain `pnpm build` skips the update files and needs no key.
 ## README images
 
 `docs/images/src` has the templates for `banner.png` and `how-it-works.png`; the render
-command is at the top of each file. `app.png` and `app-wide.png` are screenshots of the
-installed app.
+command is at the top of each file. `app.png` and `app-wide.png` are screenshots of the app's
+window.

@@ -4926,7 +4926,7 @@ dependencies = [
 
 [[package]]
 name = "viumic-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "serde",
@@ -4944,7 +4944,7 @@ dependencies = [
 
 [[package]]
 name = "viumic-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "hound",
@@ -4953,7 +4953,7 @@ dependencies = [
 
 [[package]]
 name = "viumic-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "cpal",

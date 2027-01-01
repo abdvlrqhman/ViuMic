@@ -6,7 +6,7 @@
   import Square from '@lucide/svelte/icons/square'
   import X from '@lucide/svelte/icons/x'
   import { Button } from '$lib/components/ui/button/index.js'
-  import logo from '../../../assets/logo.svg'
+  import logo from '../../../assets/mark.svg'
 
   const win = getCurrentWindow()
   let maximized = $state(false)
@@ -23,7 +23,7 @@
   const control = 'h-10 w-11 rounded-none text-muted-foreground hover:text-foreground'
 </script>
 
-<header data-tauri-drag-region class="flex h-10 shrink-0 items-center gap-2 border-b pl-3">
+<header data-tauri-drag-region class="flex h-10 shrink-0 items-center gap-2 bg-card pl-3.5">
   <img src={logo} alt="" class="pointer-events-none size-5" />
   <span data-tauri-drag-region class="text-sm font-medium">ViuMic</span>
   <div class="ml-auto flex">

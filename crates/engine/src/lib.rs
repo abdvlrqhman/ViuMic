@@ -45,6 +45,8 @@ const PRIME_MAX: usize = 50 * MS;
 /// More than `prime` + this queued: drop a hop. Bounds latency after a stall; everyday clock
 /// drift is handled without dropping anything (see `drift`).
 const DRIFT_MARGIN: usize = 40 * MS;
+/// No mic audio for this long: the mic is stuck. cpal waits for it forever without an error.
+const MIC_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -407,12 +409,18 @@ fn dsp_loop(
         Ok(d) => d,
         Err(e) => return sh.fail(format!("drift correction: {e}")),
     };
+    let mut heard = Instant::now();
     while sh.running.load(Relaxed) {
         let need = resampler.as_ref().map_or(HOP, MicResampler::needs);
         let Ok(chunk) = mic.read_chunk(need) else {
+            if heard.elapsed() > MIC_TIMEOUT {
+                sh.fail("audio device: the microphone stopped sending audio");
+                heard = Instant::now();
+            }
             thread::sleep(Duration::from_millis(1));
             continue;
         };
+        heard = Instant::now();
         let (a, b) = chunk.as_slices();
         match &mut resampler {
             None => {
@@ -692,6 +700,25 @@ impl AtomicF32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stuck_mic_is_reported() {
+        let sh = Shared::default();
+        sh.running.store(true, Relaxed);
+        let (_mic_tx, mic_rx) = RingBuffer::new(HOP);
+        let (out_tx, _out_rx) = RingBuffer::new(HOP);
+        thread::scope(|s| {
+            s.spawn(|| {
+                let mut den = Denoiser::new(Model::RNNoise, FULL_STRENGTH, None).unwrap();
+                dsp_loop(&sh, &mut den, mic_rx, out_tx, None, SAMPLE_RATE);
+            });
+            thread::sleep(MIC_TIMEOUT + Duration::from_secs(1));
+            sh.running.store(false, Relaxed);
+        });
+        // The app restarts the engine on errors that start like this.
+        let error = sh.error.lock().unwrap().take().unwrap_or_default();
+        assert!(error.starts_with("audio device"), "{error:?}");
+    }
 
     #[test]
     fn mics_at_any_common_rate_become_48k_hops() {
