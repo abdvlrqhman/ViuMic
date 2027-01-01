@@ -19,19 +19,19 @@
 </p>
 
 ViuMic removes background noise from your microphone while you talk: keyboards, fans, traffic,
-the TV next door, the electrical hum of a laptop mic. Discord, Zoom, Teams, OBS and every other
+the electrical hum of a laptop mic. Discord, Zoom, Teams, OBS and every other
 app get a clean **ViuMic Microphone**. It's free and open source, and it runs on the CPU, so it
 doesn't need an RTX card. Under the hood is [DPDFNet](https://github.com/ceva-ip/DPDFNet), a
 2026 speech-enhancement model, at full 48 kHz.
 
 <table>
   <tr>
-    <td width="38%"><img src="docs/images/app.png" alt="ViuMic cleaning a microphone: your mic and what apps hear, side by side"></td>
-    <td width="62%"><img src="docs/images/app-wide.png" alt="ViuMic in a wider window, with the settings in two columns"></td>
+    <td width="38%"><img src="docs/images/app.png" alt="The ViuMic window: a V whose arms are live meters, with the strength slider between them"></td>
+    <td width="62%"><img src="docs/images/app-wide.png" alt="ViuMic in a wider window, with the controls on the right"></td>
   </tr>
   <tr>
-    <td align="center">Gray is your mic, green is what apps hear</td>
-    <td align="center">Strength, quality and hum filter</td>
+    <td align="center">Left arm: your mic. Right arm: what apps hear. Capsule: strength</td>
+    <td align="center">A wider window puts the controls beside it</td>
   </tr>
 </table>
 
@@ -40,7 +40,8 @@ doesn't need an RTX card. Under the hood is [DPDFNet](https://github.com/ceva-ip
 - **Removes noise, keeps your voice.** DPDFNet separates speech from everything else in real
   time, with about 50 ms of processing delay. On the strength slider, 50% removes everything
   the AI finds; above that, ViuMic also cuts what the AI lets through, like desk knocks (about
-  16 dB quieter at 100%). Below 50% a little room sound stays.
+  16 dB quieter at 100%), and eases off while you talk. Below 50% a little room sound stays.
+  Other people talking near you stay audible: it removes noise, not voices.
 - **One clean mic for every app.** The installer adds a virtual microphone called
   ViuMic Microphone. Pick it once in each app; ViuMic remembers your real mic and waits for it
   when it's unplugged. Any mic works, including 44.1 kHz USB mics and 16 kHz headsets.
@@ -124,7 +125,7 @@ Releases are built by GitHub Actions from version tags; see [docs/RELEASING.md](
 | `crates/engine` | Audio engine: capture, DPDFNet and RNNoise, filters, limiter, exclusive-mode output. No UI. |
 | `crates/cli` | `viumic-cli`. |
 | `src-tauri` | Desktop app: window, tray, settings, device naming and defaults, updates. |
-| `ui` | Svelte 5 + shadcn-svelte interface. |
+| `ui` | Svelte 5 interface, with a few shadcn-svelte components. |
 | `models` | The embedded DPDFNet model and where it came from. |
 | `vendor/vbcable` | VB-CABLE driver pack, shipped unmodified. |
 

@@ -22,6 +22,16 @@ pub(crate) const DELAY: usize = 5 * HOP;
 /// (per-band input/output correlation peaks here on a real recording).
 const LOOKAHEAD: usize = 4;
 
+// Extra strength backs off while you talk, or it eats quiet consonants in a noisy room. How much
+// of a frame the model kept tells voice (~0.95) from leftovers like desk knocks (under 0.3, with
+// peaks of 0.66 that are over in 50 ms).
+/// Kept share below which a frame has no voice, and above which it's all voice.
+const KEPT_NOISE: f32 = 0.3;
+const KEPT_VOICE: f32 = 0.6;
+/// Per hop: 100 ms of voice to be sure (knocks are shorter), then hold through gaps in words.
+const VOICE_RISE: f32 = 0.1;
+const VOICE_FALL: f32 = 0.02;
+
 /// `dpdfnet2_48khz_hr.onnx`; see models/README.md for source and checksum.
 static MODEL: &[u8] = include_bytes!("../../../models/dpdfnet2_48khz_hr.onnx");
 
@@ -52,6 +62,8 @@ pub(crate) struct DpdfNet {
     spec_ri: Vec<f32>,
     /// Input magnitudes of the last `LOOKAHEAD + 1` frames, oldest first (for extra strength).
     past: VecDeque<Vec<f32>>,
+    /// 0 = nobody is talking, 1 = someone is (see `track_voice`).
+    voice: f32,
 }
 
 impl DpdfNet {
@@ -84,11 +96,13 @@ impl DpdfNet {
             spec: vec![Complex::default(); BINS],
             spec_ri: vec![0.0; 2 * BINS],
             past: (0..=LOOKAHEAD).map(|_| vec![0.0; BINS]).collect(),
+            voice: 0.0,
         })
     }
 
     /// `extra` > 0 turns down further what the model turned down: each band's gain (output over
     /// matching input) is applied `extra` more times, so bands it kept, like the voice, stay.
+    /// Fades out while someone talks.
     pub(crate) fn process(
         &mut self,
         input: &[f32; HOP],
@@ -130,6 +144,7 @@ impl DpdfNet {
             .for_each(|(m, c)| *m = c.norm());
         self.past.push_back(newest);
         let matching = &self.past[0];
+        let (mut kept, mut of) = (0.0, 0.0);
         for ((c, [re, im]), x) in self
             .spec
             .iter_mut()
@@ -137,7 +152,13 @@ impl DpdfNet {
             .zip(matching)
         {
             *c = Complex::new(*re, *im);
-            if extra > 0.0 {
+            kept += c.norm_sqr();
+            of += c.norm() * x;
+        }
+        self.voice = track_voice(self.voice, kept / of.max(1e-9));
+        let extra = extra * (1.0 - self.voice);
+        if extra > 0.0 {
+            for (c, x) in self.spec.iter_mut().zip(matching) {
                 *c *= (c.norm() / x.max(1e-9)).min(1.0).powf(extra);
             }
         }
@@ -162,6 +183,14 @@ impl DpdfNet {
         self.overlap.copy_from_slice(tail);
         Ok(())
     }
+}
+
+/// Next `voice` value, given how much of this frame the model kept (average gain, weighted by
+/// what came out).
+fn track_voice(voice: f32, kept: f32) -> f32 {
+    ((kept - KEPT_NOISE) / (KEPT_VOICE - KEPT_NOISE))
+        .clamp(0.0, 1.0)
+        .clamp(voice - VOICE_FALL, voice + VOICE_RISE)
 }
 
 /// Vorbis window, as upstream: sin(pi/2 * sin^2(pi * (n + 0.5) / WIN)).
@@ -191,4 +220,22 @@ fn initial_state(session: &Session) -> Result<Vec<f32>> {
     state[..erb.len()].copy_from_slice(&erb);
     state[erb.len()..erb.len() + spec.len()].copy_from_slice(&spec);
     Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn voice_opens_the_guard_and_knocks_dont() {
+        let run = |start: f32, kept: &[f32]| kept.iter().fold(start, |v, k| track_voice(v, *k));
+        // The loudest knock in a real recording, frame by frame.
+        let knock = run(0.0, &[0.12, 0.17, 0.66, 0.50, 0.44, 0.38, 0.26, 0.08]);
+        assert!(knock < 0.4, "a knock counted as voice: {knock}");
+        let talking = run(0.0, &[0.95; 10]);
+        assert!(talking > 0.99, "100 ms of voice: {talking}");
+        let gap = run(talking, &[0.0; 15]);
+        assert!(gap > 0.6, "a 150 ms gap between words: {gap}");
+        assert_eq!(run(talking, &[0.0; 60]), 0.0, "stopped talking");
+    }
 }

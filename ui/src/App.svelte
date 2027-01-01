@@ -5,22 +5,13 @@
   import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
   import { getVersion } from '@tauri-apps/api/app'
   import { check, type Update } from '@tauri-apps/plugin-updater'
-  import Cpu from '@lucide/svelte/icons/cpu'
-  import Download from '@lucide/svelte/icons/download'
   import Mic from '@lucide/svelte/icons/mic'
-  import Timer from '@lucide/svelte/icons/timer'
-  import TriangleAlert from '@lucide/svelte/icons/triangle-alert'
-  import * as Alert from '$lib/components/ui/alert/index.js'
-  import { Badge } from '$lib/components/ui/badge/index.js'
   import { Button } from '$lib/components/ui/button/index.js'
-  import * as Card from '$lib/components/ui/card/index.js'
   import { Label } from '$lib/components/ui/label/index.js'
-  import * as RadioGroup from '$lib/components/ui/radio-group/index.js'
   import * as Select from '$lib/components/ui/select/index.js'
-  import { Slider } from '$lib/components/ui/slider/index.js'
   import { Switch } from '$lib/components/ui/switch/index.js'
-  import Strip from '$lib/Strip.svelte'
   import TitleBar from '$lib/TitleBar.svelte'
+  import Vee from '$lib/Vee.svelte'
   import {
     FULL_STRENGTH,
     fixSpeaker,
@@ -47,6 +38,14 @@
     { value: '60', label: '60 Hz (the Americas)' },
     { value: 'off', label: 'Off' },
   ]
+  const QUALITIES: { value: Quality; label: string }[] = [
+    { value: 'best', label: 'Best' },
+    { value: 'light', label: 'Light, for older PCs' },
+  ]
+  const FIELD =
+    'w-full rounded-lg border-0 bg-secondary px-4 text-base font-medium data-[size=default]:h-12 dark:bg-secondary dark:hover:bg-accent'
+  const LINK =
+    'cursor-pointer rounded-sm text-foreground underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring'
 
   let view = $state<View>()
   // Delay and CPU: median of the last ~3 s (90 updates), refreshed twice a second and
@@ -167,9 +166,6 @@
   const micConnected = $derived(!!mic && !!view?.mics.includes(mic))
   const micOptions = $derived(view ? (mic && !micConnected ? [mic, ...view.mics] : view.mics) : [])
   const muted = $derived(view?.muted ?? false)
-  const status = $derived(
-    view?.error ? 'Needs attention' : muted ? 'Muted' : on ? 'Cleaning' : 'Off',
-  )
   let fixError = $state<string | null>(null)
   async function fix(action: () => Promise<View>) {
     try {
@@ -179,282 +175,259 @@
       fixError = String(e)
     }
   }
+
+  let settingsOpen = $state(false)
+
+  type Notice = {
+    title: string
+    text: string
+    action?: string
+    onclick?: () => void
+    /** Something is broken, not just worth knowing. */
+    trouble?: boolean
+  }
+  /** What needs the user, most urgent first. The window shows the first one. */
+  const notices = $derived.by(() => {
+    const list: Notice[] = []
+    if (!view) return list
+    if (view.cableMissing)
+      list.push({
+        title: "The ViuMic microphone isn't installed",
+        text: 'Reinstall ViuMic to add it, or install VB-CABLE yourself and restart your PC.',
+        action: 'Get VB-CABLE',
+        onclick: () => openUrl(VB_CABLE_URL),
+        trouble: true,
+      })
+    else if (view.error)
+      list.push({ title: "Your voice isn't reaching apps", text: `${view.error}.`, trouble: true })
+    if (fixError)
+      list.push({
+        title: "That didn't work",
+        text: fixError,
+        action: 'OK',
+        onclick: () => (fixError = null),
+        trouble: true,
+      })
+    if (!view.cableMissing && view.feedIsSpeaker)
+      list.push({
+        title: "Some sound isn't reaching your speakers",
+        text: 'Windows plays calls or other sound into ViuMic Feed.',
+        action: 'Send it back',
+        onclick: () => fix(fixSpeaker),
+      })
+    if (available)
+      list.push({
+        title: `ViuMic ${available.version} is ready`,
+        text: updateNote || 'Takes a few seconds and restarts ViuMic.',
+        action: installing ? undefined : 'Install',
+        onclick: installUpdate,
+      })
+    // Can last for good, so it comes after the update.
+    if (!view.cableMissing && !view.privateOutput && view.privateNote)
+      list.push({
+        title: 'Screen shares might include your voice',
+        text: `ViuMic couldn't hide its audio: ${view.privateNote}.`,
+      })
+    if (!view.cableMissing && !view.micIsDefault)
+      list.push({
+        title: 'Make ViuMic your default mic',
+        text: 'So your mute key mutes it too.',
+        action: 'Make default',
+        onclick: () => fix(makeDefaultMic),
+      })
+    return list
+  })
+
+  const hint = $derived(
+    muted
+      ? 'Muted in Windows. Apps hear silence.'
+      : !on
+        ? 'Apps hear your mic as it is.'
+        : strength > FULL_STRENGTH
+          ? 'Also cuts noise the AI lets through, like knocks.'
+          : strength < FULL_STRENGTH
+            ? 'Leaves a little room sound in.'
+            : 'Removes all the noise the AI finds.',
+  )
 </script>
+
+<svelte:window onkeydown={(e) => e.key === 'Escape' && !e.defaultPrevented && (settingsOpen = false)} />
 
 <div class="flex h-screen flex-col overflow-hidden bg-background text-foreground">
   <TitleBar />
 
-  <main class="flex-1 overflow-y-auto">
-    <div class="mx-auto grid max-w-3xl gap-4 p-4 sm:grid-cols-2 sm:p-6">
-      {#if available}
-        <Alert.Root class="sm:col-span-2">
-          <Download />
-          <Alert.Title>ViuMic {available.version} is ready</Alert.Title>
-          <Alert.Description>
-            {installing
-              ? updateNote
-              : 'Installing takes a few seconds and restarts ViuMic. Windows asks for permission.'}
-            {#if !installing}
-              <Button variant="link" class="h-auto p-0" onclick={installUpdate}>Install and restart</Button>
-            {/if}
-          </Alert.Description>
-        </Alert.Root>
-      {/if}
-      {#if view?.cableMissing}
-        <Alert.Root variant="destructive" class="sm:col-span-2">
-          <TriangleAlert />
-          <Alert.Title>The ViuMic microphone isn't installed</Alert.Title>
-          <Alert.Description>
-            Reinstall ViuMic to add it, or install VB-CABLE yourself and restart your PC.
-            <Button variant="link" class="h-auto p-0" onclick={() => openUrl(VB_CABLE_URL)}>
-              Get VB-CABLE
-            </Button>
-          </Alert.Description>
-        </Alert.Root>
-      {:else}
-        {#if view?.feedIsSpeaker}
-          <Alert.Root class="sm:col-span-2">
-            <TriangleAlert />
-            <Alert.Title>Some sound is going into ViuMic instead of your speakers</Alert.Title>
-            <Alert.Description>
-              Windows plays calls or other sound into ViuMic Feed, so you can't hear it.
-              <Button variant="link" class="h-auto p-0" onclick={() => fix(fixSpeaker)}>
-                Send it back to my speakers
-              </Button>
-            </Alert.Description>
-          </Alert.Root>
-        {/if}
-        {#if view && !view.micIsDefault}
-          <Alert.Root class="sm:col-span-2">
-            <Mic />
-            <Alert.Title>Make ViuMic your default microphone</Alert.Title>
-            <Alert.Description>
-              Then your laptop's mute key mutes ViuMic, and apps set to "Default" use your clean
-              voice.
-              <Button variant="link" class="h-auto p-0" onclick={() => fix(makeDefaultMic)}>
-                Make ViuMic the default
-              </Button>
-            </Alert.Description>
-          </Alert.Root>
-        {/if}
-        {#if view && !view.privateOutput && view.privateNote}
-          <Alert.Root class="sm:col-span-2">
-            <TriangleAlert />
-            <Alert.Title>Screen shares might include your voice</Alert.Title>
-            <Alert.Description>
-              ViuMic couldn't hide its audio from screen sharing: {view.privateNote}.
-            </Alert.Description>
-          </Alert.Root>
-        {/if}
-        {#if fixError}
-          <Alert.Root variant="destructive" class="sm:col-span-2">
-            <TriangleAlert />
-            <Alert.Title>That didn't work</Alert.Title>
-            <Alert.Description>{fixError}</Alert.Description>
-          </Alert.Root>
-        {/if}
-      {/if}
-      {#if view?.error && !view.cableMissing}
-        <Alert.Root variant="destructive" class="sm:col-span-2">
-          <TriangleAlert />
-          <Alert.Title>Your voice isn't reaching apps</Alert.Title>
-          <Alert.Description>{view.error}.</Alert.Description>
-        </Alert.Root>
-      {/if}
-
-      <Card.Root class="sm:col-span-2">
-        <Card.Header>
-          <Card.Title class="flex items-center gap-2">
-            Noise removal
-            <Badge variant={view?.error ? 'destructive' : muted || !on ? 'secondary' : 'default'}>{status}</Badge>
-          </Card.Title>
-          <Card.Description>
-            {muted
-              ? 'Muted in Windows. Apps and screen shares hear silence.'
-              : on
-                ? 'Apps hear your voice without the background.'
-                : 'Apps hear your mic as it is.'}
-          </Card.Description>
-          <Card.Action>
-            <Switch
-              checked={on}
-              disabled={!view}
-              aria-label="Noise removal"
-              class="data-checked:bg-chart-2"
-              onCheckedChange={(checked) => update({ enabled: checked })}
-            />
-          </Card.Action>
-        </Card.Header>
-        <Card.Content class="space-y-2">
-          <Strip {meters} enabled={on} />
-          <div class="flex items-center gap-4 text-xs text-muted-foreground">
-            <span class="flex items-center gap-1.5">
-              <span class="size-2 rounded-full bg-muted-foreground/50"></span>Your mic
-            </span>
-            <span class="flex items-center gap-1.5">
-              <span class="size-2 rounded-full bg-chart-2"></span>What apps hear
-            </span>
+  {#if settingsOpen}
+    <main class="flex flex-1 flex-col gap-7 overflow-y-auto p-7">
+      <div class="mx-auto flex w-full max-w-md flex-1 flex-col gap-7">
+        <div class="flex items-center justify-between">
+          <h1 class="text-4xl font-bold tracking-tighter">Settings</h1>
+          <Button class="h-11 rounded-full px-6 text-base font-semibold" onclick={() => (settingsOpen = false)}>
+            Done
+          </Button>
+        </div>
+        <fieldset>
+          <legend class="mb-3 text-lg font-semibold">Quality</legend>
+          <div class="grid grid-cols-2 gap-2">
+            {#each QUALITIES as q (q.value)}
+              <label
+                class="grid h-12 cursor-pointer place-items-center rounded-lg bg-secondary font-semibold has-checked:bg-primary has-checked:text-primary-foreground has-focus-visible:outline-3 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring"
+              >
+                <input
+                  type="radio"
+                  name="quality"
+                  class="sr-only"
+                  value={q.value}
+                  checked={view?.settings.quality === q.value}
+                  onchange={() => update({ quality: q.value })}
+                />
+                {q.label}
+              </label>
+            {/each}
           </div>
-        </Card.Content>
-        <Card.Footer class="gap-4 text-xs text-muted-foreground tabular-nums">
-          <span class="flex items-center gap-1.5"><Timer class="size-3.5" />{Math.round(delayMs.current)} ms delay</span>
-          <span class="flex items-center gap-1.5" title="ViuMic's share of your whole processor, like Task Manager shows it">
-            <Cpu class="size-3.5" />{cpuText(cpuPercent.current)} CPU
-          </span>
-        </Card.Footer>
-      </Card.Root>
-
-      <Card.Root>
-        <Card.Header>
-          <Card.Title>Microphone</Card.Title>
-          <Card.Description>ViuMic always uses this mic, and waits for it if it's unplugged.</Card.Description>
-        </Card.Header>
-        <Card.Content>
-          <Select.Root type="single" value={mic ?? undefined} onValueChange={(v) => update({ input: v })}>
-            <Select.Trigger class="w-full" aria-label="Microphone">
-              <span class="flex min-w-0 flex-1 items-center gap-2 text-left">
-                <Mic class="shrink-0 text-muted-foreground" />
-                <span class="truncate">
-                  {mic ?? 'Choose a microphone'}{mic && !micConnected ? ' (not connected)' : ''}
-                </span>
+        </fieldset>
+        <div>
+          <div class="mb-3 text-lg font-semibold">Remove electrical hum</div>
+          <Select.Root
+            type="single"
+            value={String(view?.settings.humHz ?? 'off')}
+            onValueChange={(v) => update({ humHz: v === 'off' ? null : Number(v) })}
+          >
+            <Select.Trigger class={FIELD} aria-label="Remove electrical hum">
+              <span class="flex-1 truncate text-left">
+                {HUM.find((h) => h.value === String(view?.settings.humHz ?? 'off'))?.label}
               </span>
             </Select.Trigger>
             <Select.Content>
-              {#each micOptions as name (name)}
-                <Select.Item value={name} label={name}>
-                  {name}{name === mic && !micConnected ? ' (not connected)' : ''}
-                </Select.Item>
+              {#each HUM as h (h.value)}
+                <Select.Item value={h.value} label={h.label}>{h.label}</Select.Item>
               {/each}
             </Select.Content>
           </Select.Root>
-        </Card.Content>
-      </Card.Root>
-
-      <Card.Root>
-        <Card.Header>
-          <Card.Title>Strength</Card.Title>
-          <Card.Description>
-            {strength > FULL_STRENGTH
-              ? 'Extra: also cuts noise the AI lets through. Can thin your voice a little.'
-              : `How much background noise to remove. ${FULL_STRENGTH}% removes all the AI finds.`}
-          </Card.Description>
-          <Card.Action class="text-sm tabular-nums text-muted-foreground">
-            {strength}%
-          </Card.Action>
-        </Card.Header>
-        <Card.Content>
-          <Slider
-            type="single"
-            min={STRENGTH_STEP}
-            max={100}
-            step={STRENGTH_STEP}
-            disabled={!on}
-            aria-label="Strength"
-            bind:value={strength}
-            onValueCommit={(v) => update({ strength: v })}
+        </div>
+        <div class="flex items-center justify-between gap-4">
+          <Label for="autostart" class="flex-col items-start gap-0.5 text-lg font-semibold">
+            Start with Windows
+            <span class="text-sm font-normal text-muted-foreground">
+              {autostartAvailable ? 'Opens quietly in the tray.' : 'Only in the installed app.'}
+            </span>
+          </Label>
+          <Switch
+            id="autostart"
+            checked={startWithWindows}
+            disabled={!autostartAvailable}
+            onCheckedChange={setStartWithWindows}
           />
-        </Card.Content>
-      </Card.Root>
-
-      <Card.Root class="sm:col-span-2">
-        <Card.Header>
-          <Card.Title>Preferences</Card.Title>
-        </Card.Header>
-        <Card.Content class="space-y-5">
-          <div class="space-y-2">
-            <Label>Quality</Label>
-            <RadioGroup.Root
-              value={view?.settings.quality ?? 'best'}
-              onValueChange={(v) => update({ quality: v as Quality })}
-              class="flex gap-6"
-            >
-              <div class="flex items-center gap-2">
-                <RadioGroup.Item value="best" id="quality-best" />
-                <Label for="quality-best" class="font-normal">Best</Label>
-              </div>
-              <div class="flex items-center gap-2">
-                <RadioGroup.Item value="light" id="quality-light" />
-                <Label for="quality-light" class="font-normal">Light, for older PCs</Label>
-              </div>
-            </RadioGroup.Root>
+        </div>
+        <div class="flex items-center justify-between gap-4">
+          <div class="text-lg font-semibold">
+            Updates
+            <div class="text-sm font-normal text-muted-foreground" role="status">
+              {!updatesAvailable
+                ? 'Only in the installed app.'
+                : checking
+                  ? 'Checking…'
+                  : available && !installing
+                    ? `Version ${available.version} is ready.`
+                    : updateNote || `ViuMic ${version}`}
+            </div>
           </div>
-          <div class="space-y-2">
-            <Label>Remove electrical hum</Label>
-            <Select.Root
-              type="single"
-              value={String(view?.settings.humHz ?? 'off')}
-              onValueChange={(v) => update({ humHz: v === 'off' ? null : Number(v) })}
-            >
-              <Select.Trigger class="w-full" aria-label="Remove electrical hum">
-                <span class="flex-1 truncate text-left">
-                  {HUM.find((h) => h.value === String(view?.settings.humHz ?? 'off'))?.label}
-                </span>
-              </Select.Trigger>
-              <Select.Content>
-                {#each HUM as h (h.value)}
-                  <Select.Item value={h.value} label={h.label}>{h.label}</Select.Item>
-                {/each}
-              </Select.Content>
-            </Select.Root>
-          </div>
-          <div class="flex items-center justify-between gap-4">
-            <Label for="autostart" class="flex-col items-start gap-1">
-              Start with Windows
-              <span class="font-normal text-muted-foreground">
-                {autostartAvailable ? 'Opens quietly in the tray.' : 'Only in the installed app.'}
-              </span>
-            </Label>
-            <Switch
-              id="autostart"
-              checked={startWithWindows}
-              disabled={!autostartAvailable}
-              onCheckedChange={setStartWithWindows}
-            />
-          </div>
-          <div class="flex items-center justify-between gap-4">
-            <Label class="flex-col items-start gap-1">
-              Updates
-              <span class="font-normal text-muted-foreground">
-                {!updatesAvailable
-                  ? 'Only in the installed app.'
-                  : checking
-                    ? 'Checking…'
-                    : available
-                      ? `Version ${available.version} is ready.`
-                      : updateNote || `ViuMic ${version}`}
-              </span>
-            </Label>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!updatesAvailable || checking || installing}
-              onclick={() => (available ? installUpdate() : checkForUpdate(true))}
-            >
-              {available ? 'Install' : 'Check now'}
-            </Button>
-          </div>
-        </Card.Content>
-      </Card.Root>
-
-      <footer class="flex flex-wrap items-center justify-center gap-2 pb-2 text-xs text-muted-foreground sm:col-span-2">
-        <span class="tabular-nums">ViuMic {version}</span>
-        <span aria-hidden="true">·</span>
-        <button
-          class="flex items-center gap-1.5 rounded-sm hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          onclick={() => openUrl(SPACIE_URL)}
-        >
-          <img src="/spacie-mark.svg" alt="" class="size-3.5" />
-          A Spacie project
-        </button>
-        <span aria-hidden="true">·</span>
+          <Button
+            variant="secondary"
+            class="h-11 rounded-full px-5 text-base font-semibold"
+            disabled={!updatesAvailable || checking || installing}
+            onclick={() => (available ? installUpdate() : checkForUpdate(true))}
+          >
+            {available ? 'Install' : 'Check now'}
+          </Button>
+        </div>
         <!-- VB-Audio lets free apps bundle VB-CABLE as long as they credit and link it. -->
+        <footer class="mt-auto text-sm text-muted-foreground">
+          ViuMic {version}, a <button class={LINK} onclick={() => openUrl(SPACIE_URL)}>Spacie</button> project. Mic
+          driver: <button class={LINK} onclick={() => openUrl(VB_CABLE_URL)}>VB-CABLE by VB-Audio</button>
+          (donationware).
+        </footer>
+      </div>
+    </main>
+  {:else}
+    {#if notices[0]}
+      {@const n = notices[0]}
+      <div
+        role="status"
+        class="mr-4 flex shrink-0 items-center gap-3 rounded-r-full py-3 pr-4 pl-7 text-primary-foreground {n.trouble
+          ? 'bg-destructive'
+          : 'bg-primary'}"
+      >
+        <div class="min-w-0 flex-1">
+          <div class="leading-tight font-bold">{n.title}</div>
+          <div class="text-sm leading-snug">{n.text}</div>
+        </div>
+        {#if n.action}
+          <button
+            class="h-10 shrink-0 cursor-pointer rounded-full bg-background px-4 text-sm font-semibold text-foreground focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-background"
+            onclick={n.onclick}>{n.action}</button
+          >
+        {/if}
+      </div>
+    {/if}
+    <main
+      class="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-4 overflow-y-auto pb-5 sm:grid sm:grid-cols-[1fr_22rem] sm:gap-x-4"
+    >
+      <div class="min-h-48 flex-1 px-6 pt-4 sm:pr-2">
+        <Vee
+          {meters}
+          bind:strength
+          min={STRENGTH_STEP}
+          step={STRENGTH_STEP}
+          disabled={!on || !view}
+          oncommit={(v) => update({ strength: v })}
+        />
+      </div>
+
+      <div class="flex flex-col gap-4 px-6 sm:justify-center sm:pl-2">
+        <!-- The smallest window has no room for tips, only for "you're muted". -->
+        <p class="text-center text-sm text-muted-foreground {muted ? '' : 'max-sm:[@media(max-height:600px)]:hidden'}" role="status">
+          {hint}
+        </p>
         <button
-          class="rounded-sm hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          onclick={() => openUrl(VB_CABLE_URL)}
+          class="h-16 shrink-0 cursor-pointer rounded-full text-2xl font-bold tracking-tight transition-colors focus-visible:outline-3 focus-visible:outline-offset-3 focus-visible:outline-ring {on
+            ? 'bg-primary text-primary-foreground'
+            : 'bg-accent text-accent-foreground'}"
+          disabled={!view}
+          onclick={() => update({ enabled: !on })}
         >
-          Mic driver: VB-CABLE by VB-Audio (donationware)
+          Noise removal is {on ? 'on' : 'off'}
         </button>
-      </footer>
-    </div>
-  </main>
+        <Select.Root type="single" value={mic ?? undefined} onValueChange={(v) => update({ input: v })}>
+          <Select.Trigger class={FIELD} aria-label="Microphone">
+            <span class="flex min-w-0 flex-1 items-center gap-3 text-left">
+              <Mic class="size-5 shrink-0" />
+              <span class="truncate">
+                {mic ?? 'Choose a microphone'}{mic && !micConnected ? ' (not connected)' : ''}
+              </span>
+            </span>
+          </Select.Trigger>
+          <Select.Content>
+            {#each micOptions as name (name)}
+              <Select.Item value={name} label={name}>
+                {name}{name === mic && !micConnected ? ' (not connected)' : ''}
+              </Select.Item>
+            {/each}
+          </Select.Content>
+        </Select.Root>
+        <div class="flex items-center gap-4 text-sm text-muted-foreground tabular-nums">
+          <span>{Math.round(delayMs.current)} ms delay</span>
+          <span title="ViuMic's share of your whole processor, like Task Manager shows it">
+            {cpuText(cpuPercent.current)} CPU
+          </span>
+          <Button
+            variant="secondary"
+            class="ml-auto h-11 rounded-full px-5 text-base font-semibold"
+            onclick={() => (settingsOpen = true)}
+          >
+            Settings
+          </Button>
+        </div>
+      </div>
+    </main>
+  {/if}
 </div>

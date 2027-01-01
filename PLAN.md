@@ -149,7 +149,7 @@ Root pnpm workspace (`pnpm dev` / `pnpm build`). `src-tauri` is a workspace crat
 5. ✅ Notes when VB-CABLE is missing, and when it's the Windows default **output** (the user hears nothing). A cable *default input* is fine: the app's "Automatic" mic skips it and picks the first real mic.
 6. ✅ Background supervisor: starts the engine and restarts it every 2 s after an "audio device" error (unplugged mic).
 7. ✅ Engine: output peak limiter (−1 dBFS ceiling; the user's output had hit 0 dBFS). Adaptive jitter buffer (20 ms, growing 5 ms per underrun up to 50 ms) after the release soak showed 4 underruns in 10 min with VB-CABLE. Re-soak to confirm.
-8. Design: logo palette with meaning (lavender = raw mic, mint = clean voice). The one bold element is the live strip (raw level behind clean level; the gap is the removed noise). Everything else is quiet controls, with rare settings under "More settings".
+8. Design (until v0.2.1; see v0.2.2): logo palette with meaning (lavender = raw mic, mint = clean voice). The one bold element is the live strip (raw level behind clean level; the gap is the removed noise). Everything else is quiet controls, with rare settings under "More settings".
 
 ```
 ┌ ViuMic ─────────────────────────────── ● ON ┐
@@ -202,6 +202,25 @@ Also: no meters while the window is hidden (its processes went from ~15% to ~3% 
 | GigaEdge Enhance 48 kHz (Nov 2026) | Its own paper scores DPDFNet-2 higher. |
 | FastEnhancer-L 48 kHz | 13× the compute; weights trained partly on non-commercial data. |
 | Inworld Voice Isolator realtime | 58M parameters, 233 MB, PyTorch only, 63 ms delay. Strong on its own benchmark (which leaves out DPDFNet). Look again if a small ONNX version appears. |
+
+### v0.2.2: 100% strength keeps the voice, and a new look (2027-01-01)
+
+**Models checked again, this time measured: DPDFNet-2 stays.** 48 clips (39 normal, 9 whispered) of EARS studio speech in ESC-50 noise and the user's own mic noise at 0-15 dB, model only, one CPU thread. Averages over all 48:
+
+| Model | PESQ | DNSMOS overall | Time per 10 ms | Delay | Verdict |
+|---|---|---|---|---|---|
+| **DPDFNet-2** | 3.08 | 3.38 | 1.3 ms | 50 ms | Stays. |
+| DPDFNet-8 | 3.15 | 3.44 | 3.8 ms | 50 ms | Barely better for 2.9x the compute. |
+| PureVox V4 (Dec 2026, Apache-2.0) | 2.16 | 3.10 | 1.0 ms | 20 ms | Leaves more noise. Its voice lock cut other people by 1-21 dB but the user by 3-7 dB. |
+| HarmoChrono v2 Base (Dec 2026, Apache-2.0) | 2.58 on 12 clips (DPDFNet-2: 2.96) | 3.08 (3.24) | 10.7 ms | 53 ms | Can't keep up on one thread. |
+| Inworld realtime, ONNX | - | - | - | 63 ms | Its card says 9x slower than real time on CPU. |
+
+No model here removes other people's voices well; DPDFNet-2 lowers them by under 1 dB. The README no longer claims "the TV next door".
+
+1. **Extra strength backs off while you talk** (`track_voice` in `dpdfnet.rs`). At 100% it ate quiet speech in noisy rooms. Old vs new through the CLI, normal voice: PESQ 1.87 → 2.41, speech lost 3.8% → 2.0%; whispers lost 20.1% → 12.3%; better on all 48 clips. Knocks on `raw.wav`: -33.9 → -32.3 dBFS. 50% is bit-identical. Tuned on those same clips; the user still has to confirm by ear.
+2. **A mic that freezes without an error** restarts the engine after 5 s; cpal waits for it forever. Preventive, never seen happen.
+3. **New look, chosen by the user** from 4 logos, 3 image styles and 4 window designs; the old set looked AI-made to them. Logo "Cradle": a V holding a mic capsule (`assets/mark.svg`; `logo.svg` puts it on a tile for the icons). Poster palette: aubergine, lilac for the voice, tangerine for strength and trouble. Typeface Bricolage Grotesque.
+4. **The window is the logo** (`ui/src/lib/Vee.svelte`): the left arm is the raw mic level, the right arm is what apps hear, the capsule is the strength slider (a native range input, so keyboard and screen readers work). Quality, hum, autostart, updates and the VB-Audio credit moved to a Settings screen. One message shows at a time, most urgent first. Checked from 380x560 to 2560x1300 with no message, a tip and a long error: nothing clips or overlaps, and only the smallest window with the longest error scrolls (16 px).
 
 ---
 

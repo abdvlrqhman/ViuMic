@@ -20,6 +20,11 @@ Installed by the ViuMic installer, unmodified. © Vincent Burel / VB-Audio Softw
 https://vb-audio.com/Cable/. Its own terms are in `vbcable/readme.txt`. VB-Audio's work is what
 makes the virtual microphone possible; please support them.
 
+## Bricolage Grotesque (the app's typeface)
+
+Copyright 2022 The Bricolage Grotesque Project Authors (https://github.com/ateliertriay/bricolage),
+under the SIL Open Font License 1.1: https://openfontlicense.org
+
 ## nnnoiseless / RNNoise (the "Light" quality option)
 
 BSD 3-Clause License:
